@@ -1,0 +1,174 @@
+namespace blood_links
+
+/// A short link: `/{slug}` redirects to `url`.
+@derive(std.Json, Eq, Show)
+pub struct Link {
+    pub slug: str,
+    pub url: str,
+    pub created_at: str,
+}
+
+/// One recorded visit to a short link, with the UTM parameters of the destination it went to.
+@derive(Eq, Show)
+pub struct Click {
+    pub at: str,
+    pub slug: str,
+    pub referrer: str,
+    pub utm: Utm,
+}
+
+/// Why a link could not be created.
+@derive(Copy, Eq, Show)
+pub enum LinkError {
+    BadSlug,
+    BadUrl,
+    SlugTaken,
+}
+
+/// Longest slug, destination URL, and referrer the store keeps, in bytes.
+pub const MAX_SLUG_LEN: u64 = 64
+pub const MAX_URL_LEN: u64 = 2048
+pub const MAX_REFERRER_LEN: u64 = 1024
+
+/// Slugs that can't be used because the server answers those paths itself.
+priv const RESERVED_SLUGS: [str; 2] = ["api", "healthz"]
+
+/// The file that holds links, one tab-separated `slug, url, created_at` line each.
+pub fn links_file(dir: str) -> str {
+    std.path.join(dir, "links.tsv")
+}
+
+/// The append-only file that holds clicks, one tab-separated line each.
+pub fn clicks_file(dir: str) -> str {
+    std.path.join(dir, "clicks.tsv")
+}
+
+/// A slug is 1 to 64 ASCII letters, digits, `-` or `_`, and not a reserved path.
+pub fn valid_slug(slug: str) -> bool {
+    let n = slug.len()
+    if n == 0 || n > MAX_SLUG_LEN { return false }
+    for i in 0..n {
+        let b = slug.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    for r in RESERVED_SLUGS {
+        if slug == r { return false }
+    }
+    true
+}
+
+/// A destination is an absolute `http://` or `https://` URL of printable ASCII, so it is safe
+/// to send back in a `Location` header and to store on one line.
+pub fn valid_url(url: str) -> bool {
+    let n = url.len()
+    if n > MAX_URL_LEN { return false }
+    let prefix: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return false }
+    if n == prefix { return false }
+    for i in 0..n {
+        let b = url.byte(i)
+        if b <= ' ' || b >= 127 { return false }
+    }
+    true
+}
+
+/// Every link in `dir`, oldest first. A missing file means no links yet.
+pub fn load_links(dir: str) -> Vec<Link> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<Link> = []
+    for line in read_lines(links_file(dir))? {
+        let f = line.split("\t")
+        if f.len() != 3 { continue }
+        out.push(Link { slug: f[0].clone(), url: f[1].clone(), created_at: f[2].clone() })
+    }
+    out
+}
+
+/// The link for `slug`, if there is one.
+pub fn find_link(dir: str, slug: str) -> Option<Link> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for link in load_links(dir)? {
+        if link.slug == slug { return .Some(link.clone()) }
+    }
+    .None
+}
+
+/// Checks and stores a new link created at `now`, creating `dir` when it is missing.
+pub fn add_link(dir: str, slug: str, url: str, now: str) -> Link
+    needs { std.sys.Fs } fails { LinkError, std.sys.IoError, std.Malformed }
+{
+    if !valid_slug(slug) { fail .BadSlug }
+    if !valid_url(url) { fail .BadUrl }
+    if find_link(dir, slug)?.is_some() { fail .SlugTaken }
+    std.sys.Fs.make_dir_all(dir)?
+    append_line(links_file(dir), "$slug\t$url\t$now\n")?
+    Link { slug: slug.clone(), url: url.clone(), created_at: now.clone() }
+}
+
+/// Appends one click on `link` at `now`, taking the UTM parameters from its destination.
+pub fn record_click(dir: str, link: Link, referrer: str, now: str) -> Click needs { std.sys.Fs } fails { std.sys.IoError } {
+    let u = utm_of(link.url)
+    let click = Click {
+        at: now.clone(),
+        slug: link.slug.clone(),
+        referrer: clean_field(referrer, MAX_REFERRER_LEN),
+        utm: Utm {
+            utm_source: clean_field(u.utm_source, MAX_URL_LEN),
+            utm_medium: clean_field(u.utm_medium, MAX_URL_LEN),
+            utm_campaign: clean_field(u.utm_campaign, MAX_URL_LEN),
+            utm_content: clean_field(u.utm_content, MAX_URL_LEN),
+            utm_term: clean_field(u.utm_term, MAX_URL_LEN),
+        },
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let t = click.utm
+    append_line(
+        clicks_file(dir),
+        "${click.at}\t${click.slug}\t${click.referrer}\t${t.utm_source}\t${t.utm_medium}\t${t.utm_campaign}\t${t.utm_content}\t${t.utm_term}\n",
+    )?
+    click
+}
+
+/// Every click in `dir`, oldest first. Lines that are cut short are skipped.
+pub fn load_clicks(dir: str) -> Vec<Click> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<Click> = []
+    for line in read_lines(clicks_file(dir))? {
+        let f = line.split("\t")
+        if f.len() != 8 { continue }
+        out.push(Click {
+            at: f[0].clone(),
+            slug: f[1].clone(),
+            referrer: f[2].clone(),
+            utm: Utm {
+                utm_source: f[3].clone(),
+                utm_medium: f[4].clone(),
+                utm_campaign: f[5].clone(),
+                utm_content: f[6].clone(),
+                utm_term: f[7].clone(),
+            },
+        })
+    }
+    out
+}
+
+priv fn read_lines(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(path)? { return [] }
+    let text = std.sys.Fs.read_text(path)?
+    text.lines().filter { l => !l.is_empty() }
+}
+
+priv fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+}
+
+/// Replaces tabs, line breaks, and other control bytes with spaces, and cuts `s` to at most
+/// `max` bytes on a character boundary, so it fits in one field of one line.
+priv fn clean_field(s: str, max: u64) -> str {
+    let end = if s.len() > max { s.floor_char_boundary(max) } else { s.len() }
+    let b = std.bytes.Bytes.with_capacity(end)
+    for i in 0..end {
+        let c = s.byte(i)
+        b.push_byte(if c < ' ' || c == 127 { ' ' } else { c })
+    }
+    b.to_str() ?? ""
+}
