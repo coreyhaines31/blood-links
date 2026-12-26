@@ -1,0 +1,81 @@
+namespace blood_links
+
+/// Shortest `LINKS_TOKEN` the server accepts.
+pub const MIN_TOKEN_LEN: u64 = 16
+
+/// How the server was asked to run, read from the environment.
+@derive(Eq)
+pub struct Settings {
+    pub config: Config,
+    pub port: u16,
+    pub listen_all: bool,
+}
+
+/// A setting that keeps the server from starting, with the message to show.
+@derive(Show)
+pub struct BadSettings {
+    pub message: str,
+}
+
+/// Reads `LINKS_TOKEN` (required, at least 16 characters), `LINKS_DATA_DIR` (default `data`),
+/// `LINKS_PORT` (default `8080`), and `LINKS_HOST` (`127.0.0.1` by default, or `0.0.0.0`).
+pub fn settings_from_env() -> Settings needs { std.sys.Env } fails { BadSettings } {
+    let token = std.sys.Env.var("LINKS_TOKEN") ?? ""
+    if token.len() < MIN_TOKEN_LEN {
+        fail BadSettings { message: "set LINKS_TOKEN to a secret of at least $MIN_TOKEN_LEN characters" }
+    }
+    let data_dir = std.sys.Env.var_non_empty("LINKS_DATA_DIR") ?? "data"
+    let port_text = std.sys.Env.var_non_empty("LINKS_PORT") ?? "8080"
+    let port = std.num.parse_u64(port_text) ?? 0
+    if port == 0 || port > 65535 {
+        fail BadSettings { message: "LINKS_PORT must be a number from 1 to 65535, not '$port_text'" }
+    }
+    let host = std.sys.Env.var_non_empty("LINKS_HOST") ?? "127.0.0.1"
+    if host != "127.0.0.1" && host != "0.0.0.0" {
+        fail BadSettings { message: "LINKS_HOST must be 127.0.0.1 or 0.0.0.0, not '$host'" }
+    }
+    Settings { config: Config { data_dir, token }, port: port.to_u16(), listen_all: host == "0.0.0.0" }
+}
+
+/// Serves until Ctrl-C or SIGTERM, then lets open requests finish.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let s = try {
+            settings_from_env()?
+        } catch {
+            BadSettings { message } => {
+                std.sys.Stdio.eprintln("blood-links: $message")
+                return 2
+            }
+        }
+        let addr = if s.listen_all { http.ANY_ADDR } else { http.LOOPBACK }
+        let host = if s.listen_all { "0.0.0.0" } else { "127.0.0.1" }
+        provide { LinksApp(s.config) } {
+            try {
+                serve(addr, host, s)?
+                0
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    std.sys.Stdio.eprintln("blood-links: ${std.text.show(kind)} on '$path'")
+                    1
+                }
+                e => {
+                    std.sys.Stdio.eprintln("blood-links: $e")
+                    1
+                }
+            }
+        }
+    }
+}
+
+priv fn serve(addr: u32, host: str, s: Settings)
+    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict }
+{
+    let listener = http.listen_on(addr, s.port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    std.sys.Stdio.eprintln("blood-links: serving http://$host:${s.port} with data in ${s.config.data_dir}")
+    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+}
