@@ -19,6 +19,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood --version        # blood 0.0.23
 
 git clone https://github.com/coreyhaines31/blood-links && cd blood-links
+blood pkg fetch        # fetches and verifies the locked dependencies
 blood test             # runs the test suite
 blood build -o ./blood-links
 ```
