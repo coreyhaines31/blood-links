@@ -24,7 +24,13 @@ pub struct NewLink {
     pub url: str,
 }
 
-/// Why a link could not be created.
+/// A new destination for an existing link: the JSON body of `PUT /api/links/{slug}`.
+@derive(std.Json)
+pub struct LinkEdit {
+    pub url: str,
+}
+
+/// Why a link could not be created or changed.
 @derive(Copy, Eq, Show)
 pub enum LinkError {
     BadSlug,
@@ -110,6 +116,44 @@ pub fn add_link(dir: str, new: NewLink, now: str) -> Link
     std.sys.Fs.make_dir_all(dir)?
     append_line(links_file(dir), "$slug\t$url\t$now\n")?
     Link { slug: slug.clone(), url: url.clone(), created_at: now.clone() }
+}
+
+/// Points the link for `slug` at `url`, keeping its slug and creation time. Clicks already
+/// recorded keep the UTM parameters of the old destination. Fails with `NotFound` when there
+/// is no such link.
+pub fn update_link(dir: str, slug: str, url: str) -> Link
+    needs { std.sys.Fs } fails { LinkError, NotFound, std.sys.IoError, std.Malformed }
+{
+    if !valid_url(url) { fail .BadUrl }
+    let links = load_links(dir)?
+    let found: Option<Link> = .None
+    for i in 0..links.len() {
+        if links[i].slug == slug {
+            links[i].url = url.clone()
+            found = .Some(links[i].clone())
+        }
+    }
+    let .Some(link) = found else { fail NotFound {} }
+    save_links(dir, links)?
+    link
+}
+
+/// Removes the link for `slug`, so `/{slug}` answers `404`. Its clicks stay in `clicks.tsv`.
+/// Fails with `NotFound` when there is no such link.
+pub fn delete_link(dir: str, slug: str) needs { std.sys.Fs } fails { NotFound, std.sys.IoError, std.Malformed } {
+    let links = load_links(dir)?
+    let kept = links.filter { l => l.slug != slug }
+    if kept.len() == links.len() { fail NotFound {} }
+    save_links(dir, kept)?
+}
+
+/// Replaces `links.tsv` with `links` in one atomic write, so a reader never sees half a file.
+priv fn save_links(dir: str, links: [Link]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = ""
+    for l in links {
+        text.push("${l.slug}\t${l.url}\t${l.created_at}\n")
+    }
+    std.sys.Fs.write_atomic(links_file(dir), std.bytes.of_str(text))?
 }
 
 /// Appends one click on `link` at `now`, taking the UTM parameters from its destination.
