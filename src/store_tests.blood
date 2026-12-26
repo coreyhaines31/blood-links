@@ -1,0 +1,158 @@
+namespace blood_links
+
+test "slugs must be short, URL-safe, and not reserved" {
+    assert valid_slug("spring-sale_2")
+    assert !valid_slug("")
+    assert !valid_slug("has space")
+    assert !valid_slug("a/b")
+    assert !valid_slug("api")
+    assert !valid_slug("healthz")
+    let long = ""
+    for _ in 0..65 { long.push("a") }
+    assert !valid_slug(long)
+    assert valid_slug(long[0..64].clone())
+}
+
+test "destinations must be absolute http(s) URLs without spaces or control bytes" {
+    assert valid_url("https://example.com/a?utm_source=x")
+    assert valid_url("http://example.com")
+    assert !valid_url("https://")
+    assert !valid_url("ftp://example.com")
+    assert !valid_url("javascript:alert(1)")
+    assert !valid_url("https://example.com/a b")
+    assert !valid_url("https://example.com/\r\nSet-Cookie: x=1")
+}
+
+test "a created link can be found again and its slug can't be reused" {
+    provide { std.sys.MemFs } {
+        let made = add_link("/data", NewLink { slug: "launch", url: "https://example.com/?utm_campaign=launch" }, "2026-12-26T00:00:00Z")?
+        assert find_link("/data", "launch")? == .Some(made)
+        assert find_link("/data", "other")? == .None
+        assert creation_error("launch", "https://example.org/")? == .Some(LinkError.SlugTaken)
+        assert creation_error("x y", "https://example.org/")? == .Some(LinkError.BadSlug)
+        assert creation_error("xy", "example.org")? == .Some(LinkError.BadUrl)
+        assert load_links("/data")?.len() == 1
+    }
+}
+
+test "a click keeps its time, referrer, and the destination's UTM parameters" {
+    provide { std.sys.MemFs } {
+        let link = add_link("/data", NewLink { slug: "promo", url: "https://shop.example/?utm_source=twitter&utm_medium=social&utm_campaign=bfcm&utm_content=thread&utm_term=boots#top" }, "t0")?
+        record_click("/data", link, "https://t.co/abc", "2026-12-26T10:00:00Z")?
+        let clicks = load_clicks("/data")?
+        assert clicks.len() == 1
+        let c = clicks[0].clone()
+        assert c.at == "2026-12-26T10:00:00Z"
+        assert c.slug == "promo"
+        assert c.referrer == "https://t.co/abc"
+        assert c.utm == Utm {
+            utm_source: "twitter",
+            utm_medium: "social",
+            utm_campaign: "bfcm",
+            utm_content: "thread",
+            utm_term: "boots",
+        }
+    }
+}
+
+test "tabs and line breaks in a referrer or UTM value can't split a stored click" {
+    provide { std.sys.MemFs } {
+        let link = add_link("/data", NewLink { slug: "evil", url: "https://example.com/?utm_campaign=a%09b%0Ac" }, "t0")?
+        record_click("/data", link, "https://x.example/\tfake\nline", "t1")?
+        record_click("/data", link, "", "t2")?
+        let clicks = load_clicks("/data")?
+        assert clicks.len() == 2
+        assert clicks[0].referrer == "https://x.example/ fake line"
+        assert clicks[0].utm.utm_campaign == "a b c"
+        assert clicks[1].referrer == ""
+        assert clicks[1].at == "t2"
+    }
+}
+
+test "editing a link changes only its destination and keeps the others in order" {
+    provide { std.sys.MemFs } {
+        let _ = add_link("/data", NewLink { slug: "a", url: "https://a.example/" }, "t1")?
+        let _ = add_link("/data", NewLink { slug: "b", url: "https://b.example/?utm_campaign=old" }, "t2")?
+        let _ = add_link("/data", NewLink { slug: "c", url: "https://c.example/" }, "t3")?
+        let edited = update_link("/data", "b", "https://b.example/?utm_campaign=new")?
+        assert edited == Link { slug: "b", url: "https://b.example/?utm_campaign=new", created_at: "t2" }
+        assert load_links("/data")? == [
+            Link { slug: "a", url: "https://a.example/", created_at: "t1" },
+            Link { slug: "b", url: "https://b.example/?utm_campaign=new", created_at: "t2" },
+            Link { slug: "c", url: "https://c.example/", created_at: "t3" },
+        ]
+        assert edit_error("nope", "https://x.example/")? == "not found"
+        assert edit_error("a", "not a url")? == "bad url"
+        assert find_link("/data", "a")? == .Some(Link { slug: "a", url: "https://a.example/", created_at: "t1" })
+    }
+}
+
+test "a click after an edit carries the new destination's UTM parameters" {
+    provide { std.sys.MemFs } {
+        let old = add_link("/data", NewLink { slug: "go", url: "https://x.example/?utm_campaign=spring" }, "t0")?
+        record_click("/data", old, "", "t1")?
+        let new = update_link("/data", "go", "https://x.example/?utm_campaign=summer")?
+        record_click("/data", new, "", "t2")?
+        let clicks = load_clicks("/data")?
+        assert clicks[0].utm.utm_campaign == "spring"
+        assert clicks[1].utm.utm_campaign == "summer"
+    }
+}
+
+test "deleting a link removes only that link and keeps its clicks" {
+    provide { std.sys.MemFs } {
+        let _ = add_link("/data", NewLink { slug: "a", url: "https://a.example/" }, "t1")?
+        let b = add_link("/data", NewLink { slug: "b", url: "https://b.example/" }, "t2")?
+        let _ = add_link("/data", NewLink { slug: "c", url: "https://c.example/" }, "t3")?
+        record_click("/data", b, "", "t4")?
+        delete_link("/data", "b")?
+        assert find_link("/data", "b")? == .None
+        assert load_links("/data")?.map { l => l.slug.clone() } == ["a", "c"]
+        assert load_clicks("/data")?.len() == 1
+        assert !delete_found("b")?
+        // The slug is free again once its link is gone.
+        let _ = add_link("/data", NewLink { slug: "b", url: "https://b2.example/" }, "t5")?
+        assert load_links("/data")?.map { l => l.slug.clone() } == ["a", "c", "b"]
+    }
+}
+
+test "an empty data folder has no links and no clicks" {
+    provide { std.sys.MemFs } {
+        assert load_links("/nowhere")?.is_empty()
+        assert load_clicks("/nowhere")?.is_empty()
+    }
+}
+
+priv fn creation_error(slug: str, url: str) -> Option<LinkError> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    try {
+        let _ = add_link("/data", NewLink { slug: slug.clone(), url: url.clone() }, "t")?
+        .None
+    } catch {
+        LinkError.BadSlug => .Some(LinkError.BadSlug)
+        LinkError.BadUrl => .Some(LinkError.BadUrl)
+        LinkError.SlugTaken => .Some(LinkError.SlugTaken)
+        e => fail e
+    }
+}
+
+priv fn edit_error(slug: str, url: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    try {
+        let _ = update_link("/data", slug, url)?
+        "ok"
+    } catch {
+        LinkError.BadUrl => "bad url"
+        LinkError.BadSlug | LinkError.SlugTaken => "other"
+        NotFound {} => "not found"
+        e => fail e
+    }
+}
+
+priv fn delete_found(slug: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    try {
+        delete_link("/data", slug)?
+        true
+    } catch {
+        NotFound {} => false
+        e => fail e
+    }
+}

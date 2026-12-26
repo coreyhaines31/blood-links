@@ -1,0 +1,205 @@
+namespace blood_links
+
+priv const TOKEN: str = "test-token-0123456789"
+
+priv fn test_config() -> Config {
+    Config { data_dir: "/data", token: TOKEN.clone() }
+}
+
+priv fn auth() -> str {
+    "Authorization: Bearer $TOKEN"
+}
+
+priv fn body_of(r: http.Response) -> str {
+    std.text.from_utf8_slice(r.body.as_bytes()) ?? ""
+}
+
+priv fn create_link(slug: str, url: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/api/links", auth(), "{\"slug\":\"$slug\",\"url\":\"$url\"}")
+}
+
+test "a short link redirects to its destination and records the click" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        let made = create_link("bf", "https://shop.example/sale?utm_source=newsletter&utm_medium=email&utm_campaign=black-friday&utm_content=top&utm_term=boots")
+        assert made.status == 201
+        let r = http.call(.Get, "/bf", "Referer: https://mail.example/inbox")
+        assert r.status == 302
+        assert r.header("location") == .Some("https://shop.example/sale?utm_source=newsletter&utm_medium=email&utm_campaign=black-friday&utm_content=top&utm_term=boots")
+        assert r.header("cache-control") == .Some("no-store")
+        let clicks = load_clicks("/data")?
+        assert clicks.len() == 1
+        assert clicks[0].slug == "bf"
+        assert clicks[0].at == "1970-01-01T00:00:00Z"
+        assert clicks[0].referrer == "https://mail.example/inbox"
+        assert clicks[0].utm == Utm {
+            utm_source: "newsletter",
+            utm_medium: "email",
+            utm_campaign: "black-friday",
+            utm_content: "top",
+            utm_term: "boots",
+        }
+    }
+}
+
+test "each visit is recorded with its own time and referrer" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("go", "https://example.com/").status == 201
+        std.sys.Clock.Test.advance(std.time.seconds(90))
+        assert http.call(.Get, "/go", "Referer: https://a.example/").status == 302
+        std.sys.Clock.Test.advance(std.time.seconds(30))
+        assert http.call(.Get, "/go").status == 302
+        let clicks = load_clicks("/data")?
+        assert clicks.len() == 2
+        assert clicks[0].at == "1970-01-01T00:01:30Z"
+        assert clicks[0].referrer == "https://a.example/"
+        assert clicks[1].at == "1970-01-01T00:02:00Z"
+        assert clicks[1].referrer == ""
+        assert clicks[1].utm == Utm {}
+    }
+}
+
+test "an unknown short link is a 404 and records nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert http.call(.Get, "/nope").status == 404
+        assert load_clicks("/data")?.is_empty()
+    }
+}
+
+test "the campaign report API groups clicks by utm_campaign" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("a", "https://x.example/?utm_campaign=launch").status == 201
+        assert create_link("b", "https://y.example/?utm_source=ads&utm_campaign=launch").status == 201
+        assert create_link("c", "https://x.example/?utm_campaign=retarget").status == 201
+        assert create_link("d", "https://x.example/").status == 201
+        for path in ["/a", "/b", "/c", "/a", "/d", "/c", "/a"] {
+            assert http.call(.Get, path).status == 302
+        }
+        let r = http.call(.Get, "/api/reports/campaigns", auth())
+        assert r.status == 200
+        assert body_of(r) == r#"{"campaigns":[{"utm_campaign":"launch","clicks":4},{"utm_campaign":"retarget","clicks":2},{"utm_campaign":"(none)","clicks":1}]}"#
+        let by_link = http.call(.Get, "/api/reports/links", auth())
+        assert by_link.status == 200
+        assert body_of(by_link).starts_with(r#"{"links":[{"slug":"a","url":"https://x.example/?utm_campaign=launch","clicks":3},{"slug":"c","#)
+    }
+}
+
+test "the API refuses requests without the right token" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        let none = http.call(.Post, "/api/links", "", r#"{"slug":"x","url":"https://example.com/"}"#)
+        assert none.status == 401
+        assert none.header("www-authenticate") == .Some("Bearer")
+        assert http.call(.Get, "/api/links", "Authorization: Bearer wrong").status == 401
+        assert http.call(.Get, "/api/reports/campaigns", "Authorization: Bearer ${TOKEN}x").status == 401
+        assert http.call(.Get, "/api/links", auth()).status == 200
+        assert load_links("/data")?.is_empty()
+    }
+}
+
+test "an empty configured token locks the API" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(Config { data_dir: "/data", token: "" }) } {
+        assert http.call(.Get, "/api/links", "Authorization: Bearer ").status == 401
+        assert http.call(.Get, "/api/links").status == 401
+    }
+}
+
+test "creating a link rejects bad input and taken slugs" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("ok", "https://example.com/").status == 201
+        assert create_link("ok", "https://example.org/").status == 409
+        assert create_link("api", "https://example.org/").status == 400
+        assert create_link("fine", "notaurl").status == 400
+        assert http.call(.Post, "/api/links", auth(), "{not json").status >= 400
+        let list = http.call(.Get, "/api/links", auth())
+        assert body_of(list) == r#"{"links":[{"slug":"ok","url":"https://example.com/","created_at":"1970-01-01T00:00:00Z"}]}"#
+    }
+}
+
+test "editing a link through the API changes where it redirects and what clicks record" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("bf", "https://shop.example/?utm_campaign=early").status == 201
+        assert create_link("other", "https://other.example/").status == 201
+        assert http.call(.Get, "/bf").status == 302
+        let edited = http.call(.Put, "/api/links/bf", auth(), r#"{"url":"https://shop.example/?utm_campaign=late"}"#)
+        assert edited.status == 200
+        assert body_of(edited) == r#"{"slug":"bf","url":"https://shop.example/?utm_campaign=late","created_at":"1970-01-01T00:00:00Z"}"#
+        let r = http.call(.Get, "/bf")
+        assert r.status == 302
+        assert r.header("location") == .Some("https://shop.example/?utm_campaign=late")
+        assert http.call(.Get, "/other").header("location") == .Some("https://other.example/")
+        let report = http.call(.Get, "/api/reports/campaigns", auth())
+        assert body_of(report) == r#"{"campaigns":[{"utm_campaign":"early","clicks":1},{"utm_campaign":"late","clicks":1},{"utm_campaign":"(none)","clicks":1}]}"#
+    }
+}
+
+test "editing rejects a bad URL or an unknown slug and changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("ok", "https://example.com/").status == 201
+        assert http.call(.Put, "/api/links/ok", auth(), r#"{"url":"javascript:alert(1)"}"#).status == 400
+        assert http.call(.Put, "/api/links/missing", auth(), r#"{"url":"https://example.org/"}"#).status == 404
+        assert http.call(.Put, "/api/links/ok", auth(), "{not json").status >= 400
+        assert http.call(.Get, "/ok").header("location") == .Some("https://example.com/")
+        assert load_links("/data")?.len() == 1
+    }
+}
+
+test "deleting a link through the API makes it a 404" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("gone", "https://example.com/").status == 201
+        assert create_link("kept", "https://example.org/").status == 201
+        assert http.call(.Get, "/gone").status == 302
+        let d = http.call(.Delete, "/api/links/gone", auth())
+        assert d.status == 204
+        assert http.call(.Get, "/gone").status == 404
+        assert http.call(.Get, "/kept").status == 302
+        assert http.call(.Delete, "/api/links/gone", auth()).status == 404
+        assert body_of(http.call(.Get, "/api/links", auth())) == r#"{"links":[{"slug":"kept","url":"https://example.org/","created_at":"1970-01-01T00:00:00Z"}]}"#
+        assert load_clicks("/data")?.len() == 2
+    }
+}
+
+test "editing and deleting need the token" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("safe", "https://example.com/").status == 201
+        let put = http.call(.Put, "/api/links/safe", "", r#"{"url":"https://evil.example/"}"#)
+        assert put.status == 401
+        assert put.header("www-authenticate") == .Some("Bearer")
+        assert http.call(.Put, "/api/links/safe", "Authorization: Bearer wrong", r#"{"url":"https://evil.example/"}"#).status == 401
+        assert http.call(.Delete, "/api/links/safe").status == 401
+        assert http.call(.Delete, "/api/links/safe", "Authorization: Bearer wrong").status == 401
+        assert http.call(.Get, "/safe").header("location") == .Some("https://example.com/")
+    }
+}
+
+test "reports take an optional from and to date" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("a", "https://x.example/?utm_campaign=launch").status == 201
+        assert create_link("b", "https://x.example/?utm_campaign=promo").status == 201
+        assert http.call(.Get, "/a").status == 302
+        // Day 2 is 1970-01-02, day 3 is 1970-01-03.
+        std.sys.Clock.Test.advance(std.time.seconds(86400))
+        assert http.call(.Get, "/b").status == 302
+        assert http.call(.Get, "/a").status == 302
+        std.sys.Clock.Test.advance(std.time.seconds(86400))
+        assert http.call(.Get, "/b").status == 302
+        let all = http.call(.Get, "/api/reports/campaigns", auth())
+        assert body_of(all) == r#"{"campaigns":[{"utm_campaign":"launch","clicks":2},{"utm_campaign":"promo","clicks":2}]}"#
+        let day2 = http.call(.Get, "/api/reports/campaigns?from=1970-01-02&to=1970-01-02", auth())
+        assert day2.status == 200
+        assert body_of(day2) == r#"{"campaigns":[{"utm_campaign":"promo","clicks":1},{"utm_campaign":"launch","clicks":1}]}"#
+        let since2 = http.call(.Get, "/api/reports/links?from=1970-01-02", auth())
+        assert body_of(since2) == r#"{"links":[{"slug":"b","url":"https://x.example/?utm_campaign=promo","clicks":2},{"slug":"a","url":"https://x.example/?utm_campaign=launch","clicks":1}]}"#
+        let until1 = http.call(.Get, "/api/reports/links?to=1970-01-01", auth())
+        assert body_of(until1) == r#"{"links":[{"slug":"a","url":"https://x.example/?utm_campaign=launch","clicks":1},{"slug":"b","url":"https://x.example/?utm_campaign=promo","clicks":0}]}"#
+    }
+}
+
+test "a report with a bad date range is a 400" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        let bad = http.call(.Get, "/api/reports/campaigns?from=yesterday", auth())
+        assert bad.status == 400
+        assert body_of(bad).contains("from must be a date")
+        assert http.call(.Get, "/api/reports/links?from=1970-01-05&to=1970-01-01", auth()).status == 400
+        assert http.call(.Get, "/api/reports/links?to=1970-13-01", auth()).status == 400
+        assert http.call(.Get, "/api/reports/links?from=yesterday").status == 401
+    }
+}

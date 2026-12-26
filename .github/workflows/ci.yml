@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18
+          echo "BLOOD_CC=clang-18" >> "$GITHUB_ENV"
+
+      - name: Install the Blood toolchain pinned in package.blood
+        run: |
+          ver=$(sed -n 's/^ *toolchain: *"\([0-9.]*\)".*/\1/p' package.blood)
+          test -n "$ver"
+          curl -fsSLo install.sh "https://raw.githubusercontent.com/anomalyco/blood/v$ver/tools/install/install.sh"
+          sh install.sh --version "$ver"
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Show versions
+        run: |
+          blood --version
+          clang-18 --version | head -1
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Test
+        run: blood test
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Build
+        run: |
+          blood build -o ./blood-links
+          ls -l ./blood-links

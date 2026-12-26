@@ -1,0 +1,85 @@
+namespace blood_links
+
+priv fn link_to(slug: str, url: str) -> Link {
+    Link { slug: slug.clone(), url: url.clone(), created_at: "t0" }
+}
+
+test "the campaign report groups clicks by the destination's utm_campaign" {
+    provide { std.sys.MemFs } {
+        let spring_a = add_link("/d", NewLink { slug: "spring-a", url: "https://a.example/?utm_campaign=spring&utm_source=email" }, "t0")?
+        let spring_b = add_link("/d", NewLink { slug: "spring-b", url: "https://b.example/?utm_source=ads&utm_campaign=spring" }, "t0")?
+        let fall = add_link("/d", NewLink { slug: "fall", url: "https://a.example/?utm_campaign=fall" }, "t0")?
+        let plain = add_link("/d", NewLink { slug: "plain", url: "https://a.example/" }, "t0")?
+        record_click("/d", fall, "", "t1")?
+        record_click("/d", spring_a, "", "t2")?
+        record_click("/d", spring_b, "", "t3")?
+        record_click("/d", plain, "", "t4")?
+        record_click("/d", spring_a, "", "t5")?
+        let report = clicks_by_campaign(load_clicks("/d")?)
+        assert report == [
+            CampaignClicks { utm_campaign: "spring", clicks: 3 },
+            CampaignClicks { utm_campaign: "fall", clicks: 1 },
+            CampaignClicks { utm_campaign: NO_CAMPAIGN, clicks: 1 },
+        ]
+    }
+}
+
+test "the link report counts every link, including ones with no clicks" {
+    let links = [link_to("a", "https://a.example/"), link_to("b", "https://b.example/"), link_to("c", "https://c.example/")]
+    let clicks = [
+        Click { at: "t1", slug: "c", referrer: "", utm: Utm {} },
+        Click { at: "t2", slug: "a", referrer: "", utm: Utm {} },
+        Click { at: "t3", slug: "c", referrer: "", utm: Utm {} },
+        Click { at: "t4", slug: "gone", referrer: "", utm: Utm {} },
+    ]
+    assert clicks_by_link(links, clicks) == [
+        LinkClicks { slug: "c", url: "https://c.example/", clicks: 2 },
+        LinkClicks { slug: "a", url: "https://a.example/", clicks: 1 },
+        LinkClicks { slug: "b", url: "https://b.example/", clicks: 0 },
+    ]
+}
+
+test "no clicks means an empty campaign report" {
+    let none: Vec<Click> = []
+    assert clicks_by_campaign(none).is_empty()
+}
+
+priv fn click_at(at: str, slug: str) -> Click {
+    Click { at: at.clone(), slug: slug.clone(), referrer: "", utm: Utm {} }
+}
+
+priv fn slugs_in(clicks: [Click], range: DateRange) -> Vec<str> {
+    clicks_in(clicks, range).map { c => c.slug.clone() }
+}
+
+priv fn range_error(from: str, to: str) -> str {
+    try {
+        let _ = date_range(from, to)?
+        ""
+    } catch {
+        BadDateRange { message } => message
+    }
+}
+
+test "a date range keeps clicks on both end days and drops the days outside" {
+    let clicks = [
+        click_at("2026-11-30T23:59:59Z", "a"),
+        click_at("2026-12-01T00:00:00Z", "b"),
+        click_at("2026-12-15T12:00:00Z", "c"),
+        click_at("2026-12-31T23:59:59Z", "d"),
+        click_at("2027-01-01T00:00:00Z", "e"),
+    ]
+    assert slugs_in(clicks, date_range("2026-12-01", "2026-12-31")?) == ["b", "c", "d"]
+    assert slugs_in(clicks, date_range("2026-12-15", "")?) == ["c", "d", "e"]
+    assert slugs_in(clicks, date_range("", "2026-12-01")?) == ["a", "b"]
+    assert slugs_in(clicks, date_range("2026-12-15", "2026-12-15")?) == ["c"]
+    assert slugs_in(clicks, DateRange {}).len() == 5
+}
+
+test "a date range must be real YYYY-MM-DD dates in order" {
+    assert range_error("2026-12-01", "2026-12-31") == ""
+    assert range_error("2026-12-1", "").contains("from")
+    assert range_error("", "2026-02-30").contains("to")
+    assert range_error("2026-12-26T00:00:00Z", "").contains("from")
+    assert range_error("2026-12-31", "2026-12-01").contains("after")
+}

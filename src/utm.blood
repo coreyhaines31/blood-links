@@ -1,0 +1,36 @@
+namespace blood_links
+
+/// The five UTM parameters read from a destination URL's query string. A missing parameter is "".
+@derive(std.Json, Eq, Show)
+pub struct Utm {
+    pub utm_source: str = "",
+    pub utm_medium: str = "",
+    pub utm_campaign: str = "",
+    pub utm_content: str = "",
+    pub utm_term: str = "",
+}
+
+/// Reads the UTM parameters from `url`'s query string, ignoring any `#fragment`. Values are
+/// percent-decoded, and the first occurrence of each parameter wins.
+pub fn utm_of(url: str) -> Utm {
+    let .Some(q) = query_of(url) else { return Utm {} }
+    let pairs = http.Form.parse(q)
+    Utm {
+        utm_source: first_value(pairs, "utm_source"),
+        utm_medium: first_value(pairs, "utm_medium"),
+        utm_campaign: first_value(pairs, "utm_campaign"),
+        utm_content: first_value(pairs, "utm_content"),
+        utm_term: first_value(pairs, "utm_term"),
+    }
+}
+
+priv fn query_of(url: str) -> Option<str> {
+    let end = url.find("#") ?? url.len()
+    let head = url[0..end].clone()
+    let start = head.find("?") ?? return .None
+    .Some(head[start + 1..head.len()].clone())
+}
+
+priv fn first_value(pairs: [(str, str)], key: str) -> str {
+    http.Form.get_cloned(pairs, key) ?? ""
+}

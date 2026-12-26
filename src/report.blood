@@ -1,0 +1,102 @@
+namespace blood_links
+
+/// Clicks on one short link.
+@derive(std.Json, Eq, Show)
+pub struct LinkClicks {
+    pub slug: str,
+    pub url: str,
+    pub clicks: u64,
+}
+
+/// Clicks on links whose destination carries one `utm_campaign`.
+@derive(std.Json, Eq, Show)
+pub struct CampaignClicks {
+    pub utm_campaign: str,
+    pub clicks: u64,
+}
+
+/// The campaign name reported for clicks whose destination has no `utm_campaign`.
+pub const NO_CAMPAIGN: str = "(none)"
+
+/// Clicks per link, most clicked first, including links nobody has clicked yet. Ties keep the
+/// order the links were created in.
+pub fn clicks_by_link(links: [Link], clicks: [Click]) -> Vec<LinkClicks> {
+    let counts = count_by(clicks, { c => c.slug.clone() })
+    let out: Vec<LinkClicks> = []
+    for link in links {
+        out.push(LinkClicks { slug: link.slug.clone(), url: link.url.clone(), clicks: counts.lookup(link.slug) ?? 0 })
+    }
+    out.sort_by { a, b => b.clicks.cmp(a.clicks) }
+    out
+}
+
+/// Clicks per `utm_campaign`, most clicked first. Ties keep the order each campaign was first
+/// clicked in.
+pub fn clicks_by_campaign(clicks: [Click]) -> Vec<CampaignClicks> {
+    let counts = count_by(clicks, { c => campaign_name(c) })
+    let out: Vec<CampaignClicks> = []
+    for name in counts.keys_view() {
+        out.push(CampaignClicks { utm_campaign: name.clone(), clicks: counts.lookup(name) ?? 0 })
+    }
+    out.sort_by { a, b => b.clicks.cmp(a.clicks) }
+    out
+}
+
+priv fn campaign_name(c: Click) -> str {
+    if c.utm.utm_campaign.is_empty() { NO_CAMPAIGN.clone() } else { c.utm.utm_campaign.clone() }
+}
+
+priv fn count_by(clicks: [Click], key: (Click) -> str) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    for c in clicks {
+        let k = key(c)
+        let n = counts.lookup(k) ?? 0
+        counts.insert(move k, n + 1)
+    }
+    counts
+}
+
+/// An inclusive range of UTC dates, each `YYYY-MM-DD` or "" for no bound.
+@derive(Eq, Show)
+pub struct DateRange {
+    pub from: str = "",
+    pub to: str = "",
+}
+
+/// Why a date range was refused, with the message to show.
+@derive(Show)
+pub struct BadDateRange {
+    pub message: str,
+}
+
+/// Checks that `from` and `to` are "" or strict `YYYY-MM-DD` dates and that `from` is not
+/// after `to`.
+pub fn date_range(from: str, to: str) -> DateRange fails { BadDateRange } {
+    check_date("from", from)?
+    check_date("to", to)?
+    if !from.is_empty() && !to.is_empty() && from > to {
+        fail BadDateRange { message: "from ($from) is after to ($to)" }
+    }
+    DateRange { from: from.clone(), to: to.clone() }
+}
+
+/// The clicks whose UTC date is within `range`, both ends included.
+pub fn clicks_in(clicks: [Click], range: DateRange) -> Vec<Click> {
+    let out: Vec<Click> = []
+    for c in clicks {
+        let day = if c.at.len() >= 10 { c.at[0..10].clone() } else { c.at.clone() }
+        if (range.from.is_empty() || day >= range.from) && (range.to.is_empty() || day <= range.to) {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+priv fn check_date(name: str, value: str) fails { BadDateRange } {
+    if value.is_empty() { return }
+    try {
+        let _ = std.time.parse_date(value)?
+    } catch {
+        std.Malformed { .. } => fail BadDateRange { message: "$name must be a date like 2026-12-26, not '$value'" }
+    }
+}

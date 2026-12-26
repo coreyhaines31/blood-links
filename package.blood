@@ -1,0 +1,17 @@
+/// blood-links: a short-link and UTM redirector that keeps its data in local files.
+Package {
+    name: "blood-links"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    src: "src"
+    entry: "blood_links.main"
+    caps: [.Fs, .Net, .Env, .Stdio, .Clock, .Scheduler, .Random, .Process]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
