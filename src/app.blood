@@ -1,0 +1,143 @@
+namespace blood_links
+
+/// What the server needs to run: where its files live and the token that unlocks `/api`.
+pub struct Config {
+    pub data_dir: str,
+    pub token: str,
+}
+
+/// The JSON body of `POST /api/links`.
+@derive(std.Json)
+pub struct NewLink {
+    pub slug: str,
+    pub url: str,
+}
+
+@derive(std.Json)
+priv struct LinkList {
+    links: Vec<Link>,
+}
+
+@derive(std.Json)
+priv struct LinkReport {
+    links: Vec<LinkClicks>,
+}
+
+@derive(std.Json)
+priv struct CampaignReport {
+    campaigns: Vec<CampaignClicks>,
+}
+
+@derive(std.Json)
+priv struct ApiError {
+    error: str,
+}
+
+priv const ROUTE_HOME: u32 = 0
+priv const ROUTE_HEALTH: u32 = 1
+priv const ROUTE_LIST_LINKS: u32 = 2
+priv const ROUTE_CREATE_LINK: u32 = 3
+priv const ROUTE_LINK_REPORT: u32 = 4
+priv const ROUTE_CAMPAIGN_REPORT: u32 = 5
+priv const ROUTE_REDIRECT: u32 = 6
+
+/// The server: `GET /{slug}` redirects and records a click, and `/api/...` needs
+/// `Authorization: Bearer <token>`.
+pub layer LinksApp(cfg: Config): http.App needs { std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", ROUTE_HOME)?
+        b.add(.Get, "/healthz", ROUTE_HEALTH)?
+        b.add(.Get, "/api/links", ROUTE_LIST_LINKS)?
+        b.add(.Post, "/api/links", ROUTE_CREATE_LINK)?
+        b.add(.Get, "/api/reports/links", ROUTE_LINK_REPORT)?
+        b.add(.Get, "/api/reports/campaigns", ROUTE_CAMPAIGN_REPORT)?
+        b.add(.Get, "/{slug}", ROUTE_REDIRECT)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        try {
+            respond(cfg, req)?
+        } catch {
+            std.sys.IoError { .. } => error_json(500, "storage error")
+            std.Malformed { .. } => error_json(500, "storage file is not valid UTF-8")
+        }
+    }
+}
+
+priv fn respond(cfg: Config, req: http.Request) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed }
+{
+    let id = req.route_id()
+    if id == ROUTE_HOME { return http.Response.text(200, "blood-links\n") }
+    if id == ROUTE_HEALTH { return http.Response.text(200, "ok\n") }
+    if id == ROUTE_REDIRECT { return redirect(cfg, req)? }
+    if !authorized(cfg, req) {
+        return error_json(401, "missing or wrong bearer token").with_header("WWW-Authenticate", "Bearer")
+    }
+    match id {
+        ROUTE_LIST_LINKS => http.Response.json(200, LinkList { links: load_links(cfg.data_dir)? })
+        ROUTE_CREATE_LINK => create(cfg, req)?
+        ROUTE_LINK_REPORT => {
+            let report = clicks_by_link(load_links(cfg.data_dir)?, load_clicks(cfg.data_dir)?)
+            http.Response.json(200, LinkReport { links: report })
+        }
+        ROUTE_CAMPAIGN_REPORT => {
+            let report = clicks_by_campaign(load_clicks(cfg.data_dir)?)
+            http.Response.json(200, CampaignReport { campaigns: report })
+        }
+        _ => http.Response.status(404)
+    }
+}
+
+/// Sends the visitor on with `302 Found` and `Cache-Control: no-store`, so browsers come back
+/// through the short link and every visit is counted. A click that can't be written still
+/// redirects: the visitor matters more than the count.
+priv fn redirect(cfg: Config, req: http.Request) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed }
+{
+    let slug = req.param(0) ?? ""
+    let .Some(link) = find_link(cfg.data_dir, slug)? else {
+        return http.Response.text(404, "no such link\n")
+    }
+    let referrer = req.header("referer") ?? ""
+    let _ = try record_click(cfg.data_dir, link, referrer, now())
+    http.Response.empty(302)
+        .with_header("Location", link.url)
+        .with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer-when-downgrade")
+}
+
+priv fn create(cfg: Config, req: http.Request) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed }
+{
+    let body = try {
+        req.json<NewLink>()?
+    } catch {
+        http.Answered { answer } => return answer
+    }
+    try {
+        http.Response.json(201, add_link(cfg.data_dir, body.slug, body.url, now())?)
+    } catch {
+        LinkError.BadSlug => error_json(400, "slug must be 1 to 64 letters, digits, '-' or '_', and not 'api' or 'healthz'")
+        LinkError.BadUrl => error_json(400, "url must be an absolute http:// or https:// URL without spaces")
+        LinkError.SlugTaken => error_json(409, "slug is already taken")
+        e => fail e
+    }
+}
+
+/// True when the request carries `Authorization: Bearer <token>` matching the configured token.
+/// An empty configured token never matches.
+priv fn authorized(cfg: Config, req: http.Request) -> bool {
+    if cfg.token.is_empty() { return false }
+    let .Some(given) = req.bearer() else { return false }
+    std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(cfg.token))
+}
+
+priv fn now() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+priv fn error_json(status: u16, message: str) -> http.Response {
+    http.Response.json(status, ApiError { error: message.clone() })
+}
