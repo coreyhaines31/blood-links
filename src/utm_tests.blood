@@ -1,0 +1,20 @@
+namespace blood_links
+
+test "reads all five UTM parameters and decodes them" {
+    let u = utm_of("https://example.com/pricing?utm_source=news%20letter&utm_medium=email&utm_campaign=spring+sale&utm_content=hero&utm_term=crm")
+    assert u.utm_source == "news letter"
+    assert u.utm_medium == "email"
+    assert u.utm_campaign == "spring sale"
+    assert u.utm_content == "hero"
+    assert u.utm_term == "crm"
+}
+
+test "ignores the fragment and unrelated parameters" {
+    let u = utm_of("https://example.com/?ref=x&utm_campaign=launch#utm_source=nope")
+    assert u.utm_campaign == "launch"
+    assert u.utm_source == ""
+}
+
+test "a URL without a query has no UTM parameters" {
+    assert utm_of("https://example.com/a") == Utm {}
+}
