@@ -1,0 +1,57 @@
+namespace blood_links
+
+/// Clicks on one short link.
+@derive(std.Json, Eq, Show)
+pub struct LinkClicks {
+    pub slug: str,
+    pub url: str,
+    pub clicks: u64,
+}
+
+/// Clicks on links whose destination carries one `utm_campaign`.
+@derive(std.Json, Eq, Show)
+pub struct CampaignClicks {
+    pub utm_campaign: str,
+    pub clicks: u64,
+}
+
+/// The campaign name reported for clicks whose destination has no `utm_campaign`.
+pub const NO_CAMPAIGN: str = "(none)"
+
+/// Clicks per link, most clicked first, including links nobody has clicked yet. Ties keep the
+/// order the links were created in.
+pub fn clicks_by_link(links: [Link], clicks: [Click]) -> Vec<LinkClicks> {
+    let counts = count_by(clicks, { c => c.slug.clone() })
+    let out: Vec<LinkClicks> = []
+    for link in links {
+        out.push(LinkClicks { slug: link.slug.clone(), url: link.url.clone(), clicks: counts.lookup(link.slug) ?? 0 })
+    }
+    out.sort_by { a, b => b.clicks.cmp(a.clicks) }
+    out
+}
+
+/// Clicks per `utm_campaign`, most clicked first. Ties keep the order each campaign was first
+/// clicked in.
+pub fn clicks_by_campaign(clicks: [Click]) -> Vec<CampaignClicks> {
+    let counts = count_by(clicks, { c => campaign_name(c) })
+    let out: Vec<CampaignClicks> = []
+    for name in counts.keys_view() {
+        out.push(CampaignClicks { utm_campaign: name.clone(), clicks: counts.lookup(name) ?? 0 })
+    }
+    out.sort_by { a, b => b.clicks.cmp(a.clicks) }
+    out
+}
+
+priv fn campaign_name(c: Click) -> str {
+    if c.utm.utm_campaign.is_empty() { NO_CAMPAIGN.clone() } else { c.utm.utm_campaign.clone() }
+}
+
+priv fn count_by(clicks: [Click], key: (Click) -> str) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    for c in clicks {
+        let k = key(c)
+        let n = counts.lookup(k) ?? 0
+        counts.insert(move k, n + 1)
+    }
+    counts
+}

@@ -1,0 +1,45 @@
+namespace blood_links
+
+priv fn link_to(slug: str, url: str) -> Link {
+    Link { slug: slug.clone(), url: url.clone(), created_at: "t0" }
+}
+
+test "the campaign report groups clicks by the destination's utm_campaign" {
+    provide { std.sys.MemFs } {
+        let spring_a = add_link("/d", "spring-a", "https://a.example/?utm_campaign=spring&utm_source=email", "t0")?
+        let spring_b = add_link("/d", "spring-b", "https://b.example/?utm_source=ads&utm_campaign=spring", "t0")?
+        let fall = add_link("/d", "fall", "https://a.example/?utm_campaign=fall", "t0")?
+        let plain = add_link("/d", "plain", "https://a.example/", "t0")?
+        record_click("/d", fall, "", "t1")?
+        record_click("/d", spring_a, "", "t2")?
+        record_click("/d", spring_b, "", "t3")?
+        record_click("/d", plain, "", "t4")?
+        record_click("/d", spring_a, "", "t5")?
+        let report = clicks_by_campaign(load_clicks("/d")?)
+        assert report == [
+            CampaignClicks { utm_campaign: "spring", clicks: 3 },
+            CampaignClicks { utm_campaign: "fall", clicks: 1 },
+            CampaignClicks { utm_campaign: NO_CAMPAIGN, clicks: 1 },
+        ]
+    }
+}
+
+test "the link report counts every link, including ones with no clicks" {
+    let links = [link_to("a", "https://a.example/"), link_to("b", "https://b.example/"), link_to("c", "https://c.example/")]
+    let clicks = [
+        Click { at: "t1", slug: "c", referrer: "", utm: Utm {} },
+        Click { at: "t2", slug: "a", referrer: "", utm: Utm {} },
+        Click { at: "t3", slug: "c", referrer: "", utm: Utm {} },
+        Click { at: "t4", slug: "gone", referrer: "", utm: Utm {} },
+    ]
+    assert clicks_by_link(links, clicks) == [
+        LinkClicks { slug: "c", url: "https://c.example/", clicks: 2 },
+        LinkClicks { slug: "a", url: "https://a.example/", clicks: 1 },
+        LinkClicks { slug: "b", url: "https://b.example/", clicks: 0 },
+    ]
+}
+
+test "no clicks means an empty campaign report" {
+    let none: Vec<Click> = []
+    assert clicks_by_campaign(none).is_empty()
+}
