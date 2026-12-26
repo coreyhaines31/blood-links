@@ -64,6 +64,23 @@ curl -H "Authorization: Bearer $LINKS_TOKEN" http://127.0.0.1:8080/api/reports/l
 # {"links":[{"slug":"bf","url":"https://shop.example/?utm_...","clicks":2}, ...]}
 ```
 
+Add `from` and `to` to count only the clicks between two UTC dates, both days included. Either one can be left out.
+
+```sh
+curl -H "Authorization: Bearer $LINKS_TOKEN" \
+  "http://127.0.0.1:8080/api/reports/campaigns?from=2026-11-27&to=2026-11-30"
+```
+
+Point a link somewhere else, or delete it:
+
+```sh
+curl -X PUT -H "Authorization: Bearer $LINKS_TOKEN" \
+  -d '{"url":"https://shop.example/?utm_source=newsletter&utm_medium=email&utm_campaign=cyber-monday"}' \
+  http://127.0.0.1:8080/api/links/bf
+
+curl -X DELETE -H "Authorization: Bearer $LINKS_TOKEN" http://127.0.0.1:8080/api/links/bf
+```
+
 ### Routes
 
 | Route | Auth | What it does |
@@ -72,24 +89,32 @@ curl -H "Authorization: Bearer $LINKS_TOKEN" http://127.0.0.1:8080/api/reports/l
 | `GET /healthz` | no | Answers `ok`. |
 | `POST /api/links` | yes | Body `{"slug": "...", "url": "..."}`. `201` with the link, `400` for a bad slug or URL, `409` when the slug is taken. |
 | `GET /api/links` | yes | Lists every link. |
-| `GET /api/reports/links` | yes | Clicks per short link, most clicked first, including links with no clicks. |
-| `GET /api/reports/campaigns` | yes | Clicks per `utm_campaign`, most clicked first. Clicks without one are under `(none)`. |
+| `PUT /api/links/{slug}` | yes | Body `{"url": "..."}`. Changes the destination and keeps the slug and `created_at`. `200` with the link, `400` for a bad URL, `404` for an unknown slug. |
+| `DELETE /api/links/{slug}` | yes | Deletes the link, so `/{slug}` answers `404`. `204`, or `404` for an unknown slug. |
+| `GET /api/reports/links` | yes | Clicks per short link, most clicked first, including links with no clicks. Optional `?from=YYYY-MM-DD&to=YYYY-MM-DD`. |
+| `GET /api/reports/campaigns` | yes | Clicks per `utm_campaign`, most clicked first. Clicks without one are under `(none)`. Optional `?from=YYYY-MM-DD&to=YYYY-MM-DD`. |
+
+A `from` or `to` that isn't a real `YYYY-MM-DD` date, or a `from` after `to`, is a `400`.
 
 A slug is 1 to 64 letters, digits, `-` or `_`; `api` and `healthz` are reserved. A destination is an absolute `http://` or `https://` URL of printable ASCII, up to 2,048 bytes (percent-encode anything else).
 
 ## Data
 
-Both files are tab-separated, one record per line, and only ever appended to, so you can read them with `cut`, `awk`, a spreadsheet, or DuckDB.
+Both files are tab-separated, one record per line, so you can read them with `cut`, `awk`, a spreadsheet, or DuckDB. `clicks.tsv` is only ever appended to. `links.tsv` gets a line appended for each new link and is rewritten in one atomic replace when a link is edited or deleted.
 
 - `links.tsv`: `slug`, `url`, `created_at`
 - `clicks.tsv`: `at`, `slug`, `referrer`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`
 
-Times are RFC 3339 in UTC. A click stores the UTM parameters of the destination at the moment of the click. Referrers are cut to 1,024 bytes, and tabs or line breaks in any value become spaces. A click records no IP address, user agent, or cookie.
+Times are RFC 3339 in UTC. A click stores the UTM parameters of the destination at the moment of the click, so editing a link doesn't move its earlier clicks to the new campaign. Deleting a link keeps its clicks: they still count in the campaign report, and they count toward a new link that later reuses the slug. Referrers are cut to 1,024 bytes, and tabs or line breaks in any value become spaces. A click records no IP address, user agent, or cookie.
 
 ## Not in v1
 
-Editing or deleting links, date ranges in reports, counting unique visitors, and serving TLS directly are all out of scope for now. Each request reads the link file from disk, which is fine for hundreds of links and a modest click rate.
+Counting unique visitors and serving TLS directly are out of scope for now. Each request reads the link file from disk, which is fine for hundreds of links and a modest click rate.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Related
+
+This redirector records clicks and campaign parameters. For fuller marketing attribution, see [Headstream](https://headstream.app).
