@@ -43,3 +43,43 @@ test "no clicks means an empty campaign report" {
     let none: Vec<Click> = []
     assert clicks_by_campaign(none).is_empty()
 }
+
+priv fn click_at(at: str, slug: str) -> Click {
+    Click { at: at.clone(), slug: slug.clone(), referrer: "", utm: Utm {} }
+}
+
+priv fn slugs_in(clicks: [Click], range: DateRange) -> Vec<str> {
+    clicks_in(clicks, range).map { c => c.slug.clone() }
+}
+
+priv fn range_error(from: str, to: str) -> str {
+    try {
+        let _ = date_range(from, to)?
+        ""
+    } catch {
+        BadDateRange { message } => message
+    }
+}
+
+test "a date range keeps clicks on both end days and drops the days outside" {
+    let clicks = [
+        click_at("2026-11-30T23:59:59Z", "a"),
+        click_at("2026-12-01T00:00:00Z", "b"),
+        click_at("2026-12-15T12:00:00Z", "c"),
+        click_at("2026-12-31T23:59:59Z", "d"),
+        click_at("2027-01-01T00:00:00Z", "e"),
+    ]
+    assert slugs_in(clicks, date_range("2026-12-01", "2026-12-31")?) == ["b", "c", "d"]
+    assert slugs_in(clicks, date_range("2026-12-15", "")?) == ["c", "d", "e"]
+    assert slugs_in(clicks, date_range("", "2026-12-01")?) == ["a", "b"]
+    assert slugs_in(clicks, date_range("2026-12-15", "2026-12-15")?) == ["c"]
+    assert slugs_in(clicks, DateRange {}).len() == 5
+}
+
+test "a date range must be real YYYY-MM-DD dates in order" {
+    assert range_error("2026-12-01", "2026-12-31") == ""
+    assert range_error("2026-12-1", "").contains("from")
+    assert range_error("", "2026-02-30").contains("to")
+    assert range_error("2026-12-26T00:00:00Z", "").contains("from")
+    assert range_error("2026-12-31", "2026-12-01").contains("after")
+}

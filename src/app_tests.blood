@@ -169,3 +169,37 @@ test "editing and deleting need the token" {
         assert http.call(.Get, "/safe").header("location") == .Some("https://example.com/")
     }
 }
+
+test "reports take an optional from and to date" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        assert create_link("a", "https://x.example/?utm_campaign=launch").status == 201
+        assert create_link("b", "https://x.example/?utm_campaign=promo").status == 201
+        assert http.call(.Get, "/a").status == 302
+        // Day 2 is 1970-01-02, day 3 is 1970-01-03.
+        std.sys.Clock.Test.advance(std.time.seconds(86400))
+        assert http.call(.Get, "/b").status == 302
+        assert http.call(.Get, "/a").status == 302
+        std.sys.Clock.Test.advance(std.time.seconds(86400))
+        assert http.call(.Get, "/b").status == 302
+        let all = http.call(.Get, "/api/reports/campaigns", auth())
+        assert body_of(all) == r#"{"campaigns":[{"utm_campaign":"launch","clicks":2},{"utm_campaign":"promo","clicks":2}]}"#
+        let day2 = http.call(.Get, "/api/reports/campaigns?from=1970-01-02&to=1970-01-02", auth())
+        assert day2.status == 200
+        assert body_of(day2) == r#"{"campaigns":[{"utm_campaign":"promo","clicks":1},{"utm_campaign":"launch","clicks":1}]}"#
+        let since2 = http.call(.Get, "/api/reports/links?from=1970-01-02", auth())
+        assert body_of(since2) == r#"{"links":[{"slug":"b","url":"https://x.example/?utm_campaign=promo","clicks":2},{"slug":"a","url":"https://x.example/?utm_campaign=launch","clicks":1}]}"#
+        let until1 = http.call(.Get, "/api/reports/links?to=1970-01-01", auth())
+        assert body_of(until1) == r#"{"links":[{"slug":"a","url":"https://x.example/?utm_campaign=launch","clicks":1},{"slug":"b","url":"https://x.example/?utm_campaign=promo","clicks":0}]}"#
+    }
+}
+
+test "a report with a bad date range is a 400" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
+        let bad = http.call(.Get, "/api/reports/campaigns?from=yesterday", auth())
+        assert bad.status == 400
+        assert body_of(bad).contains("from must be a date")
+        assert http.call(.Get, "/api/reports/links?from=1970-01-05&to=1970-01-01", auth()).status == 400
+        assert http.call(.Get, "/api/reports/links?to=1970-13-01", auth()).status == 400
+        assert http.call(.Get, "/api/reports/links?from=yesterday").status == 401
+    }
+}

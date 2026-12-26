@@ -87,13 +87,18 @@ priv fn respond(cfg: Config, req: http.Request) -> http.Response
                 e => fail e
             }
         }
-        ROUTE_LINK_REPORT => {
-            let report = clicks_by_link(load_links(cfg.data_dir)?, load_clicks(cfg.data_dir)?)
-            http.Response.json(200, LinkReport { links: report })
-        }
-        ROUTE_CAMPAIGN_REPORT => {
-            let report = clicks_by_campaign(load_clicks(cfg.data_dir)?)
-            http.Response.json(200, CampaignReport { campaigns: report })
+        ROUTE_LINK_REPORT | ROUTE_CAMPAIGN_REPORT => {
+            let range = try {
+                range_of(req)?
+            } catch {
+                BadDateRange { message } => return error_json(400, message)
+            }
+            let clicks = clicks_in(load_clicks(cfg.data_dir)?, range)
+            if id == ROUTE_LINK_REPORT {
+                http.Response.json(200, LinkReport { links: clicks_by_link(load_links(cfg.data_dir)?, clicks) })
+            } else {
+                http.Response.json(200, CampaignReport { campaigns: clicks_by_campaign(clicks) })
+            }
         }
         _ => http.Response.status(404)
     }
@@ -155,6 +160,13 @@ priv fn edit(cfg: Config, req: http.Request) -> http.Response
         NotFound {} => error_json(404, "no such link")
         e => fail e
     }
+}
+
+/// The report's `?from=YYYY-MM-DD&to=YYYY-MM-DD` range. Either one, or both, may be left out.
+priv fn range_of(req: http.Request) -> DateRange fails { BadDateRange } {
+    let q = std.text.from_utf8_slice(req.query()) ?? ""
+    let pairs = http.Form.parse(q)
+    date_range(http.Form.get_cloned(pairs, "from") ?? "", http.Form.get_cloned(pairs, "to") ?? "")?
 }
 
 /// True when the request carries `Authorization: Bearer <token>` matching the configured token.
