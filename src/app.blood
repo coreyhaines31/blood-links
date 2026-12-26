@@ -35,6 +35,8 @@ priv const ROUTE_CREATE_LINK: u32 = 3
 priv const ROUTE_LINK_REPORT: u32 = 4
 priv const ROUTE_CAMPAIGN_REPORT: u32 = 5
 priv const ROUTE_REDIRECT: u32 = 6
+priv const ROUTE_EDIT_LINK: u32 = 7
+priv const ROUTE_DELETE_LINK: u32 = 8
 
 /// The server: `GET /{slug}` redirects and records a click, and `/api/...` needs
 /// `Authorization: Bearer <token>`.
@@ -44,6 +46,8 @@ pub layer LinksApp(cfg: Config): http.App needs { std.sys.Fs, std.sys.Clock, std
         b.add(.Get, "/healthz", ROUTE_HEALTH)?
         b.add(.Get, "/api/links", ROUTE_LIST_LINKS)?
         b.add(.Post, "/api/links", ROUTE_CREATE_LINK)?
+        b.add(.Put, "/api/links/{slug}", ROUTE_EDIT_LINK)?
+        b.add(.Delete, "/api/links/{slug}", ROUTE_DELETE_LINK)?
         b.add(.Get, "/api/reports/links", ROUTE_LINK_REPORT)?
         b.add(.Get, "/api/reports/campaigns", ROUTE_CAMPAIGN_REPORT)?
         b.add(.Get, "/{slug}", ROUTE_REDIRECT)?
@@ -73,6 +77,16 @@ priv fn respond(cfg: Config, req: http.Request) -> http.Response
     match id {
         ROUTE_LIST_LINKS => http.Response.json(200, LinkList { links: load_links(cfg.data_dir)? })
         ROUTE_CREATE_LINK => create(cfg, req)?
+        ROUTE_EDIT_LINK => edit(cfg, req)?
+        ROUTE_DELETE_LINK => {
+            try {
+                delete_link(cfg.data_dir, req.param(0) ?? "")?
+                http.Response.empty(204)
+            } catch {
+                NotFound {} => error_json(404, "no such link")
+                e => fail e
+            }
+        }
         ROUTE_LINK_REPORT => {
             let report = clicks_by_link(load_links(cfg.data_dir)?, load_clicks(cfg.data_dir)?)
             http.Response.json(200, LinkReport { links: report })
@@ -121,6 +135,24 @@ priv fn create(cfg: Config, req: http.Request) -> http.Response
         LinkError.BadSlug => error_json(400, "slug must be 1 to 64 letters, digits, '-' or '_', and not 'api' or 'healthz'")
         LinkError.BadUrl => error_json(400, "url must be an absolute http:// or https:// URL without spaces")
         LinkError.SlugTaken => error_json(409, "slug is already taken")
+        e => fail e
+    }
+}
+
+priv fn edit(cfg: Config, req: http.Request) -> http.Response
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed }
+{
+    let body = try {
+        req.json<LinkEdit>()?
+    } catch {
+        http.Answered { answer } => return answer
+    }
+    try {
+        http.Response.json(200, update_link(cfg.data_dir, req.param(0) ?? "", body.url)?)
+    } catch {
+        // `update_link` keeps the slug, so of the `LinkError` cases only `BadUrl` can happen.
+        LinkError.BadUrl | LinkError.BadSlug | LinkError.SlugTaken => error_json(400, "url must be an absolute http:// or https:// URL without spaces")
+        NotFound {} => error_json(404, "no such link")
         e => fail e
     }
 }
