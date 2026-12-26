@@ -19,7 +19,7 @@ priv fn create_link(slug: str, url: str) -> http.Response needs { http.App } {
 }
 
 test "a short link redirects to its destination and records the click" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, LinksApp(test_config()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
         let made = create_link("bf", "https://shop.example/sale?utm_source=newsletter&utm_medium=email&utm_campaign=black-friday&utm_content=top&utm_term=boots")
         assert made.status == 201
         let r = http.call(.Get, "/bf", "Referer: https://mail.example/inbox")
@@ -42,7 +42,7 @@ test "a short link redirects to its destination and records the click" {
 }
 
 test "each visit is recorded with its own time and referrer" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, LinksApp(test_config()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, LinksApp(test_config()) } {
         assert create_link("go", "https://example.com/").status == 201
         std.sys.Clock.Test.advance(std.time.seconds(90))
         assert http.call(.Get, "/go", "Referer: https://a.example/").status == 302
@@ -59,14 +59,14 @@ test "each visit is recorded with its own time and referrer" {
 }
 
 test "an unknown short link is a 404 and records nothing" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, LinksApp(test_config()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
         assert http.call(.Get, "/nope").status == 404
         assert load_clicks("/data")?.is_empty()
     }
 }
 
 test "the campaign report API groups clicks by utm_campaign" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, LinksApp(test_config()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
         assert create_link("a", "https://x.example/?utm_campaign=launch").status == 201
         assert create_link("b", "https://y.example/?utm_source=ads&utm_campaign=launch").status == 201
         assert create_link("c", "https://x.example/?utm_campaign=retarget").status == 201
@@ -84,7 +84,7 @@ test "the campaign report API groups clicks by utm_campaign" {
 }
 
 test "the API refuses requests without the right token" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, LinksApp(test_config()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
         let none = http.call(.Post, "/api/links", "", r#"{"slug":"x","url":"https://example.com/"}"#)
         assert none.status == 401
         assert none.header("www-authenticate") == .Some("Bearer")
@@ -96,14 +96,14 @@ test "the API refuses requests without the right token" {
 }
 
 test "an empty configured token locks the API" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, LinksApp(Config { data_dir: "/data", token: "" }) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(Config { data_dir: "/data", token: "" }) } {
         assert http.call(.Get, "/api/links", "Authorization: Bearer ").status == 401
         assert http.call(.Get, "/api/links").status == 401
     }
 }
 
 test "creating a link rejects bad input and taken slugs" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, LinksApp(test_config()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, LinksApp(test_config()) } {
         assert create_link("ok", "https://example.com/").status == 201
         assert create_link("ok", "https://example.org/").status == 409
         assert create_link("api", "https://example.org/").status == 400

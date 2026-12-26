@@ -17,6 +17,13 @@ pub struct Click {
     pub utm: Utm,
 }
 
+/// A link to create: the JSON body of `POST /api/links`.
+@derive(std.Json)
+pub struct NewLink {
+    pub slug: str,
+    pub url: str,
+}
+
 /// Why a link could not be created.
 @derive(Copy, Eq, Show)
 pub enum LinkError {
@@ -92,9 +99,11 @@ pub fn find_link(dir: str, slug: str) -> Option<Link> needs { std.sys.Fs } fails
 }
 
 /// Checks and stores a new link created at `now`, creating `dir` when it is missing.
-pub fn add_link(dir: str, slug: str, url: str, now: str) -> Link
+pub fn add_link(dir: str, new: NewLink, now: str) -> Link
     needs { std.sys.Fs } fails { LinkError, std.sys.IoError, std.Malformed }
 {
+    let slug = new.slug
+    let url = new.url
     if !valid_slug(slug) { fail .BadSlug }
     if !valid_url(url) { fail .BadUrl }
     if find_link(dir, slug)?.is_some() { fail .SlugTaken }

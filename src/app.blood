@@ -1,16 +1,11 @@
 namespace blood_links
 
 /// What the server needs to run: where its files live and the token that unlocks `/api`.
+/// It has no `Show`, so the token can't end up in a log line.
+@derive(Eq)
 pub struct Config {
     pub data_dir: str,
     pub token: str,
-}
-
-/// The JSON body of `POST /api/links`.
-@derive(std.Json)
-pub struct NewLink {
-    pub slug: str,
-    pub url: str,
 }
 
 @derive(std.Json)
@@ -43,7 +38,7 @@ priv const ROUTE_REDIRECT: u32 = 6
 
 /// The server: `GET /{slug}` redirects and records a click, and `/api/...` needs
 /// `Authorization: Bearer <token>`.
-pub layer LinksApp(cfg: Config): http.App needs { std.sys.Fs, std.sys.Clock } {
+pub layer LinksApp(cfg: Config): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", ROUTE_HOME)?
         b.add(.Get, "/healthz", ROUTE_HEALTH)?
@@ -66,7 +61,7 @@ pub layer LinksApp(cfg: Config): http.App needs { std.sys.Fs, std.sys.Clock } {
 }
 
 priv fn respond(cfg: Config, req: http.Request) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed }
 {
     let id = req.route_id()
     if id == ROUTE_HOME { return http.Response.text(200, "blood-links\n") }
@@ -94,14 +89,18 @@ priv fn respond(cfg: Config, req: http.Request) -> http.Response
 /// through the short link and every visit is counted. A click that can't be written still
 /// redirects: the visitor matters more than the count.
 priv fn redirect(cfg: Config, req: http.Request) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed }
 {
     let slug = req.param(0) ?? ""
     let .Some(link) = find_link(cfg.data_dir, slug)? else {
         return http.Response.text(404, "no such link\n")
     }
     let referrer = req.header("referer") ?? ""
-    let _ = try record_click(cfg.data_dir, link, referrer, now())
+    try {
+        let _ = record_click(cfg.data_dir, link, referrer, now())?
+    } catch {
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("blood-links: click on '$slug' not saved: ${std.text.show(kind)} on '$path'")
+    }
     http.Response.empty(302)
         .with_header("Location", link.url)
         .with_header("Cache-Control", "no-store")
@@ -117,7 +116,7 @@ priv fn create(cfg: Config, req: http.Request) -> http.Response
         http.Answered { answer } => return answer
     }
     try {
-        http.Response.json(201, add_link(cfg.data_dir, body.slug, body.url, now())?)
+        http.Response.json(201, add_link(cfg.data_dir, body, now())?)
     } catch {
         LinkError.BadSlug => error_json(400, "slug must be 1 to 64 letters, digits, '-' or '_', and not 'api' or 'healthz'")
         LinkError.BadUrl => error_json(400, "url must be an absolute http:// or https:// URL without spaces")

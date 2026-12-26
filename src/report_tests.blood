@@ -6,10 +6,10 @@ priv fn link_to(slug: str, url: str) -> Link {
 
 test "the campaign report groups clicks by the destination's utm_campaign" {
     provide { std.sys.MemFs } {
-        let spring_a = add_link("/d", "spring-a", "https://a.example/?utm_campaign=spring&utm_source=email", "t0")?
-        let spring_b = add_link("/d", "spring-b", "https://b.example/?utm_source=ads&utm_campaign=spring", "t0")?
-        let fall = add_link("/d", "fall", "https://a.example/?utm_campaign=fall", "t0")?
-        let plain = add_link("/d", "plain", "https://a.example/", "t0")?
+        let spring_a = add_link("/d", NewLink { slug: "spring-a", url: "https://a.example/?utm_campaign=spring&utm_source=email" }, "t0")?
+        let spring_b = add_link("/d", NewLink { slug: "spring-b", url: "https://b.example/?utm_source=ads&utm_campaign=spring" }, "t0")?
+        let fall = add_link("/d", NewLink { slug: "fall", url: "https://a.example/?utm_campaign=fall" }, "t0")?
+        let plain = add_link("/d", NewLink { slug: "plain", url: "https://a.example/" }, "t0")?
         record_click("/d", fall, "", "t1")?
         record_click("/d", spring_a, "", "t2")?
         record_click("/d", spring_b, "", "t3")?
